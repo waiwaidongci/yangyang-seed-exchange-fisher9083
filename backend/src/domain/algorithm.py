@@ -17,7 +17,7 @@ FIELDS = {
 LABELS = ("release", "rewrite")
 
 
-def _statistics(rows, field):
+def statistics(rows, field):
     group = {label: [row[field] for row in rows if row["verdict"] == label] for label in LABELS}
     centers = [mean(group[label]) for label in LABELS]
     total_center = mean(row[field] for row in rows)
@@ -40,13 +40,22 @@ def _auc(rows, field, high):
     return (fsum(rank for rank, pos in zip(ranks, positive) if pos) - hits * (hits + 1) / 2) / (hits * (len(rows) - hits))
 
 
-def _balanced_accuracy(rows, field, cutoff, high):
+def balanced_accuracy(rows, field, cutoff, high):
     rights = Counter()
     denominator = Counter(row["verdict"] for row in rows)
     for row in rows:
         released = row[field] >= cutoff if high else row[field] <= cutoff
         rights[row["verdict"]] += released == (row["verdict"] == "release")
     return mean(rights[label] / denominator[label] for label in LABELS)
+
+
+def split_desks(rows):
+    """The original, deterministic train/holdout desk split (every fourth desk)."""
+    desks = sorted({row["desk"] for row in rows})
+    if len(desks) < 4:
+        raise ValueError("Include at least four desks.")
+    held_out = set(desks[::4])
+    return (sorted(set(desks) - held_out), sorted(held_out))
 
 
 def evaluate(rows, params):
@@ -58,12 +67,12 @@ def evaluate(rows, params):
     held_out = [row for row in rows if row["desk"] in held_out_desks]
     if any(sum(row["verdict"] == label for row in part) < 4 for part in (train, held_out) for label in LABELS):
         raise ValueError("Both train and holdout desks must contain four examples of each verdict.")
-    scored = [(field, *_statistics(train, field)) for field in FIELDS]
+    scored = [(field, *statistics(train, field)) for field in FIELDS]
     scored.sort(key=lambda entry: (not entry[2], -(entry[1] or 0.0), entry[0]))
     output = []
     for index, (field, score, perfect, cutoff, high) in enumerate(scored, 1):
         station, units, task, measure_unit = FIELDS[field]
-        holdout_accuracy = _balanced_accuracy(held_out, field, cutoff, high)
+        holdout_accuracy = balanced_accuracy(held_out, field, cutoff, high)
         auc = _auc(held_out, field, high)
         output.append({
             "id": field, "rank": index, "fisher_score": round(score, 8) if score is not None else None,

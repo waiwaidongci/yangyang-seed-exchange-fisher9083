@@ -6,7 +6,7 @@ from src.domain import handoff
 from src.domain.contract import RESOURCE
 from src.enums import Verdict
 from src.errors import Problem
-from src.models import reviews, runs
+from src.models import datasets, reviews, runs
 
 
 def publication(run_id):
@@ -44,12 +44,21 @@ def render_csv(release):
 
 
 def allocation(run_id, capacity):
-    released = publication(run_id)
-    plan = handoff.plan(released["artifact"]["records"], capacity)
+    with pool.connection() as conn:
+        run = runs.retrieve(conn, run_id)
+        if run is None:
+            raise Problem(404, "run_missing", "Run was not found.")
+        review = reviews.retrieve(conn, run_id)
+        dataset = datasets.retrieve(conn, run["dataset_id"])
+    if review is None or review["verdict"] != Verdict.APPROVE:
+        raise Problem(409, "release_not_approved", "Publication requires reviewer approval.")
+    holdout_desks = run["report"]["diagnostics"]["holdout_desks"]
+    rows = dataset["rows"] if dataset is not None else None
+    plan = handoff.plan(run["report"]["artifact"]["records"], capacity, rows=rows, holdout_desks=holdout_desks)
     return {
         **plan,
         "capacity": capacity,
-        "release_id": released["release_id"],
-        "dataset_sha256": released["dataset_sha256"],
-        "action": released["handoff"]["action"],
+        "release_id": str(run_id),
+        "dataset_sha256": run["report"]["dataset_sha256"],
+        "action": run["report"]["handoff"]["action"],
     }

@@ -46,6 +46,27 @@ curl --fail http://127.0.0.1:18302/api/auth/login \
 
 审批通过后，`GET /api/runs/{id}/release/label-checklist?capacity=5` 生成本班次计划。
 容量接受 0–500 的整数。容量为 0 时交接项为空，同时保留本批的需求摘要。下游可用返回的输入 SHA-256 定位源批次。
+计划只在整张卡集于每个原留出摊位都把平衡准确率带到原门槛 ≥ 0.75 时才出卡；只在一处合并计算达标不算数。
+
+## 领卡后的更正与放行
+
+领出测量卡后晚到的更正会改写历史验收结论。`GET /api/runs/{id}/labels` 读取当前状态，其余动作都以追加事件的方式记录确认先后：
+
+| 动作 | 路由 | 说明 |
+|---|---|---|
+| 更正 | `POST /api/runs/{id}/labels/corrections` | `observation_id`、`verdict`；同一测项以最后确认的更正为准 |
+| 领卡 | `POST /api/runs/{id}/labels/checkout` | `capacity`；整张卡集一次性领出，工具块照扣，同一工具不重备 |
+| 放行 | `POST /api/runs/{id}/labels/releases` | `observation_ids`；纸签过整套卡才放行，未过卡或被停用的界线拒收 |
+| 审批新卡 | `POST /api/runs/{id}/labels/approval` | 新卡按最新更正重验，获批才启用 |
+| 交人工 | `POST /api/runs/{id}/labels/handoff` | 余下工具时间凑不出达标卡时转人工 |
+
+- **不重划分摊位**：更正只在原训练摊位上重算界线，留出摊位保持首次运行时的切分。
+- **整套卡放行**：一张纸签要通过卡集中每一张卡，且卡集须在每个原留出摊位都把平衡准确率带到门槛。
+- **按确认先后**：更正、领卡与放行并发时按确认时间排序重放，先确认的放行保留原判。
+- **旧界线停用**：更正使已领卡集不再达标时，未放行的纸签停用旧界线；已放行的保留原判。
+- **工具时间照扣**：已用工具块不退还，同一工具只准备一次，读数按测项复用，再领新卡只计新增工具。
+- **界线可回读**：每次放行都记录当时的卡集、方向与名义界线，`retained[].boundary` 与当前 `boundaries` 均可回读。
+- **整改路径**：状态为 `pending_approval` 时，审核员审批后才启用新卡；若 `manual`，则移交人工。
 
 数据只记录普通交换会的纸签、封口和纸袋物料历史验收动作。留出摊位不参与 Fisher 排名和阈值。每项 Fisher 分数为类别间加权平方和除以类别内平方和，类内方差为零且组均值不同单独标记为训练集完全分离，输出空分数。组中心的中点只提供纸签复测名义界线。领先字段的判别方向、名义界线和字段排序均由训练摊位确定，再检查完全留出的摊位平衡准确率和 AUC。
 
@@ -72,10 +93,11 @@ curl --fail http://127.0.0.1:18302/api/auth/login \
 
 ## 源码
 
-- `backend/src/domain/` 定义观测、算法、复核门槛和样本。
+- `backend/src/domain/` 定义观测、算法、复核门槛和样本。`revision.py` 负责更正后的重算、整套卡放行、工具块结算与事件重放。
 - `backend/src/routes/`、`schemas/`、`services/`、`models/` 分别处理 HTTP、数据结构、业务和查询。
 - `backend/src/worker.py` 执行后台任务。PostgreSQL 保存队列和领取租约，Redis 加速唤醒并执行请求配额。
-- `backend/migrations/` 保存数据库约束。角色、作业状态及审核枚举同时见 `backend/src/enums.py`。
+- `backend/migrations/` 保存数据库约束。角色、作业状态及审核枚举同时见 `backend/src/enums.py`。`002_label_events.sql` 保存更正、领卡、放行、审批与交人工的确认事件。
+- `backend/tests/` 覆盖重放语义、并发确认先后、工具复用与 HTTP 契约（列举、领卡、放行、审批、交人工）。
 
 本地开发使用 Python 3.11.2，容器构建时验证补丁版本。安装 `backend/requirements.txt` 并设置 `DATABASE_URL`、`REDIS_URL`、`JWT_SECRET` 后，在 `backend/` 执行 `uvicorn src.app:app` 及 `python -m src.worker`。也可以直接通过 Compose 验证完整工作流。
 

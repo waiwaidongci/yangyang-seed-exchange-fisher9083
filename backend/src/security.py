@@ -67,3 +67,14 @@ def require(role: Role):
             raise Problem(403, "forbidden", f"Action requires role: {role}.")
         return user
     return check
+
+
+def require_any(*roles: Role):
+    allowed = {role.value for role in roles}
+    label = " or ".join(role.value for role in roles)
+
+    def check(user=Depends(current_user)):
+        if user["role"] not in allowed:
+            raise Problem(403, "forbidden", f"Action requires role: {label}.")
+        return user
+    return check
